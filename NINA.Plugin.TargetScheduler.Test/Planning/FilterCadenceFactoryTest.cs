@@ -23,13 +23,116 @@ namespace NINA.Plugin.TargetScheduler.Test.Planning {
 
             Target target = new Target();
             List<FilterCadenceItem> fcs = new List<FilterCadenceItem>();
-            fcs.Add(new FilterCadenceItem(101, 1, true, FilterCadenceAction.Exposure, 0));
-            fcs.Add(new FilterCadenceItem(101, 2, false, FilterCadenceAction.Exposure, 1));
+            fcs.Add(new FilterCadenceItem(101, 1, false, FilterCadenceAction.Exposure, 0));
+            fcs.Add(new FilterCadenceItem(101, 2, true, FilterCadenceAction.Exposure, 1));
+            fcs.Add(new FilterCadenceItem(101, 3, false, FilterCadenceAction.Exposure, 2));
+            fcs.Add(new FilterCadenceItem(101, 4, false, FilterCadenceAction.Exposure, 3));
             target.FilterCadences = fcs;
 
-            // Filter cadence on database target => use
+            // Filter cadence on database target => use (as is, preserving next position)
             FilterCadenceFactory sut = new FilterCadenceFactory();
-            sut.Generate(pp1.Object, pt.Object, target).Count.Should().Be(2);
+            var list = sut.Generate(pp1.Object, pt.Object, target).List;
+            list.Should().HaveCount(4);
+            AssertFilterCadence(list[1], 2, true, FilterCadenceAction.Exposure, 1);
+        }
+
+        [Test]
+        public void testRegenerateOnOutOfRangeReferenceIdx() {
+            Mock<IProject> pp1 = PlanMocks.GetMockPlanProject("pp1", ProjectState.Active);
+            pp1.SetupProperty(m => m.FilterSwitchFrequency, 1);
+            pp1.SetupProperty(m => m.DitherEvery, 0);
+            pp1.SetupProperty(m => m.SmartExposureOrder, false);
+            Mock<ITarget> pt = PlanMocks.GetMockPlanTarget("IC1805", TestData.IC1805);
+            SetEPs(pt); // 4 exposure plans
+            PlanMocks.AddMockPlanTarget(pp1, pt);
+
+            // Stale cadence persisted when the target had 5 exposure plans (one since deleted)
+            Target target = new Target();
+            target.FilterCadences = new List<FilterCadenceItem> {
+                new FilterCadenceItem(101, 1, false, FilterCadenceAction.Exposure, 0),
+                new FilterCadenceItem(101, 2, false, FilterCadenceAction.Exposure, 1),
+                new FilterCadenceItem(101, 3, false, FilterCadenceAction.Exposure, 2),
+                new FilterCadenceItem(101, 4, false, FilterCadenceAction.Exposure, 3),
+                new FilterCadenceItem(101, 5, true, FilterCadenceAction.Exposure, 4),
+            };
+
+            FilterCadenceFactory sut = new FilterCadenceFactory();
+            var list = sut.Generate(pp1.Object, pt.Object, target).List;
+            list.Should().HaveCount(4);
+            AssertFilterCadence(list[0], 1, true, FilterCadenceAction.Exposure, 0);
+            AssertFilterCadence(list[3], 4, false, FilterCadenceAction.Exposure, 3);
+        }
+
+        [Test]
+        public void testRegenerateOnIncompleteCoverage() {
+            Mock<IProject> pp1 = PlanMocks.GetMockPlanProject("pp1", ProjectState.Active);
+            pp1.SetupProperty(m => m.FilterSwitchFrequency, 1);
+            pp1.SetupProperty(m => m.DitherEvery, 0);
+            pp1.SetupProperty(m => m.SmartExposureOrder, false);
+            Mock<ITarget> pt = PlanMocks.GetMockPlanTarget("IC1805", TestData.IC1805);
+            SetEPs(pt); // 4 exposure plans
+            PlanMocks.AddMockPlanTarget(pp1, pt);
+
+            // Cadence persisted before two exposure plans were added (e.g. paste)
+            Target target = new Target();
+            target.FilterCadences = new List<FilterCadenceItem> {
+                new FilterCadenceItem(101, 1, true, FilterCadenceAction.Exposure, 0),
+                new FilterCadenceItem(101, 2, false, FilterCadenceAction.Exposure, 1),
+            };
+
+            FilterCadenceFactory sut = new FilterCadenceFactory();
+            var list = sut.Generate(pp1.Object, pt.Object, target).List;
+            list.Should().HaveCount(4);
+            AssertFilterCadence(list[3], 4, false, FilterCadenceAction.Exposure, 3);
+        }
+
+        [Test]
+        public void testPartialCoverageAllowedWithOverride() {
+            Mock<IProject> pp1 = PlanMocks.GetMockPlanProject("pp1", ProjectState.Active);
+            pp1.SetupProperty(m => m.FilterSwitchFrequency, 1);
+            pp1.SetupProperty(m => m.SmartExposureOrder, false);
+            Mock<ITarget> pt = PlanMocks.GetMockPlanTarget("IC1805", TestData.IC1805);
+            SetEPs(pt);
+            PlanMocks.AddMockPlanTarget(pp1, pt);
+
+            // Override order cadences need not cover every exposure plan
+            Target target = new Target();
+            target.OverrideExposureOrders = new List<OverrideExposureOrderItem> {
+                new OverrideExposureOrderItem(101, 1, OverrideExposureOrderAction.Exposure, 0),
+                new OverrideExposureOrderItem(101, 2, OverrideExposureOrderAction.Exposure, 1),
+            };
+            target.FilterCadences = new List<FilterCadenceItem> {
+                new FilterCadenceItem(101, 1, false, FilterCadenceAction.Exposure, 0),
+                new FilterCadenceItem(101, 2, true, FilterCadenceAction.Exposure, 1),
+            };
+
+            FilterCadenceFactory sut = new FilterCadenceFactory();
+            var list = sut.Generate(pp1.Object, pt.Object, target).List;
+            list.Should().HaveCount(2);
+            AssertFilterCadence(list[1], 2, true, FilterCadenceAction.Exposure, 1);
+        }
+
+        [Test]
+        public void testOutOfRangeOverrideFallsBackToFSF() {
+            Mock<IProject> pp1 = PlanMocks.GetMockPlanProject("pp1", ProjectState.Active);
+            pp1.SetupProperty(m => m.FilterSwitchFrequency, 1);
+            pp1.SetupProperty(m => m.DitherEvery, 0);
+            pp1.SetupProperty(m => m.SmartExposureOrder, false);
+            Mock<ITarget> pt = PlanMocks.GetMockPlanTarget("IC1805", TestData.IC1805);
+            SetEPs(pt); // 4 exposure plans
+            PlanMocks.AddMockPlanTarget(pp1, pt);
+
+            Target target = new Target();
+            target.OverrideExposureOrders = new List<OverrideExposureOrderItem> {
+                new OverrideExposureOrderItem(101, 1, OverrideExposureOrderAction.Exposure, 0),
+                new OverrideExposureOrderItem(101, 2, OverrideExposureOrderAction.Exposure, 4),
+            };
+
+            FilterCadenceFactory sut = new FilterCadenceFactory();
+            var list = sut.Generate(pp1.Object, pt.Object, target).List;
+            list.Should().HaveCount(4);
+            AssertFilterCadence(list[0], 1, true, FilterCadenceAction.Exposure, 0);
+            AssertFilterCadence(list[3], 4, false, FilterCadenceAction.Exposure, 3);
         }
 
         [Test]

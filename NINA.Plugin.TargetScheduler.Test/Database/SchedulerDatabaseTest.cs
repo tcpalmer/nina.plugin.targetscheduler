@@ -615,6 +615,77 @@ namespace NINA.Plugin.TargetScheduler.Test.Database {
             }
         }
 
+        [Test, Order(14)]
+        [NonParallelizable]
+        public void TestStaleFilterCadenceWriteRejected() {
+            using (var context = db.GetContext()) {
+                // Use a separate profile so the earlier per-profile project counts are unaffected
+                string otherProfileId = System.Guid.NewGuid().ToString();
+                Project p1 = new Project(otherProfileId);
+                p1.Name = "Project: Stale FC";
+                p1.Description = "";
+                p1.State = ProjectState.Active;
+                p1.ActiveDate = markDate;
+                p1.MinimumTime = 60;
+                p1.MinimumAltitude = 23;
+                p1.FilterSwitchFrequency = 1;
+                p1.FlatsHandling = Project.FLATS_HANDLING_OFF;
+                p1.RuleWeights = new List<RuleWeight> { { new RuleWeight("a", .1) } };
+
+                Target t1 = new Target();
+                t1.Name = "T-StaleFC";
+                t1.ra = TestData.M42.RADegrees;
+                t1.dec = TestData.M42.Dec;
+                p1.Targets.Add(t1);
+
+                ExposureTemplate et = context.GetExposureTemplate(1);
+                for (int i = 0; i < 3; i++) {
+                    ExposurePlan ep = new ExposurePlan(otherProfileId);
+                    ep.ExposureTemplateId = et.Id;
+                    ep.Desired = 3;
+                    ep.Exposure = 20;
+                    t1.ExposurePlans.Add(ep);
+                }
+
+                p1 = context.AddNewProject(p1);
+                Target target = context.GetTarget(p1.Id, p1.Targets[0].Id);
+                List<int> idsAtPlanTime = target.ExposurePlans.Select(ep => ep.Id).ToList();
+                idsAtPlanTime.Count.Should().Be(3);
+
+                // Matching fingerprint => written
+                context.ReplaceFilterCadences(target.Id, Cadence(target.Id, 3), false, idsAtPlanTime);
+                context.GetFilterCadences(target.Id).Count.Should().Be(3);
+
+                // Mismatched fingerprint => not written, existing rows kept
+                context.ReplaceFilterCadences(target.Id, Cadence(target.Id, 2), false, idsAtPlanTime.Take(2).ToList());
+                context.GetFilterCadences(target.Id).Count.Should().Be(3);
+
+                // UI deletes the middle exposure plan => cadence cleared in the same transaction
+                Target updated = context.DeleteExposurePlan(target, target.ExposurePlans[1]);
+                updated.Should().NotBeNull();
+                updated.ExposurePlans.Count.Should().Be(2);
+                context.GetFilterCadences(target.Id).Count.Should().Be(0);
+
+                // Live planner then persists the cadence it built before the delete => rejected, table stays clean
+                context.ReplaceFilterCadences(target.Id, Cadence(target.Id, 3), false, idsAtPlanTime);
+                context.GetFilterCadences(target.Id).Count.Should().Be(0);
+
+                // A cadence built against the current plans is accepted
+                List<int> currentIds = updated.ExposurePlans.Select(ep => ep.Id).ToList();
+                context.ReplaceFilterCadences(target.Id, Cadence(target.Id, 2), false, currentIds);
+                context.GetFilterCadences(target.Id).Count.Should().Be(2);
+            }
+        }
+
+        private List<FilterCadenceItem> Cadence(int targetId, int exposurePlanCount) {
+            List<FilterCadenceItem> list = new List<FilterCadenceItem>();
+            for (int i = 0; i < exposurePlanCount; i++) {
+                list.Add(new FilterCadenceItem(targetId, i + 1, i == 0, FilterCadenceAction.Exposure, i));
+            }
+
+            return list;
+        }
+
         private void LoadTestDatabase() {
             using (var context = db.GetContext()) {
                 try {

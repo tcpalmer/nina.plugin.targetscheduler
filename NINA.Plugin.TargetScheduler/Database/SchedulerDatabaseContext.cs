@@ -96,7 +96,7 @@ namespace NINA.Plugin.TargetScheduler.Database {
 
         void ClearExistingOverrideExposureOrders(int targetId);
 
-        void ReplaceFilterCadences(int targetId, List<FilterCadenceItem> items, bool impactingChange = true);
+        void ReplaceFilterCadences(int targetId, List<FilterCadenceItem> items, bool impactingChange = true, IList<int> expectedExposurePlanIds = null);
 
         List<FilterCadenceItem> GetFilterCadences(int targetId);
 
@@ -452,9 +452,7 @@ namespace NINA.Plugin.TargetScheduler.Database {
 
             using (var transaction = Database.BeginTransaction()) {
                 try {
-                    var predicate = PredicateBuilder.New<OverrideExposureOrderItem>();
-                    predicate = predicate.And(oeo => oeo.TargetId == targetId);
-                    OverrideExposureOrderSet.RemoveRange(OverrideExposureOrderSet.Where(predicate));
+                    RemoveOverrideExposureOrderRows(targetId);
                     SaveChanges();
                     transaction.Commit();
                     TargetEditGuard.Instance.MarkEdited(targetId);
@@ -465,7 +463,7 @@ namespace NINA.Plugin.TargetScheduler.Database {
             }
         }
 
-        public void ReplaceFilterCadences(int targetId, List<FilterCadenceItem> items, bool impactingChange = true) {
+        public void ReplaceFilterCadences(int targetId, List<FilterCadenceItem> items, bool impactingChange = true, IList<int> expectedExposurePlanIds = null) {
             // The clear and the add must happen in a single transaction.  Otherwise two writers for the
             // same target (e.g. the live planner and a plan preview) can interleave their delete/insert
             // steps and leave a duplicated set of rows.  A single write transaction lets SQLite serialize
@@ -473,9 +471,18 @@ namespace NINA.Plugin.TargetScheduler.Database {
             lock (filterCadenceWriteLock) {
                 using (var transaction = Database.BeginTransaction()) {
                     try {
-                        var predicate = PredicateBuilder.New<FilterCadenceItem>();
-                        predicate = predicate.And(fc => fc.TargetId == targetId);
-                        FilterCadenceSet.RemoveRange(FilterCadenceSet.Where(predicate));
+                        // The live planner holds an in-memory cadence built from the exposure plans the target had
+                        // when it was planned.  If the user has since added/removed/toggled exposure plans, the
+                        // cadence reference indexes are stale and writing them back would corrupt the table.
+                        if (expectedExposurePlanIds != null) {
+                            List<int> currentIds = GetEnabledExposurePlanIds(targetId);
+                            if (!currentIds.OrderBy(id => id).SequenceEqual(expectedExposurePlanIds.OrderBy(id => id))) {
+                                TSLogger.Warning($"not persisting filter cadence for target ID {targetId}: exposure plans changed since cadence was generated (expected [{string.Join(",", expectedExposurePlanIds)}], found [{string.Join(",", currentIds)}])");
+                                return; // nothing staged; disposing the uncommitted transaction rolls it back
+                            }
+                        }
+
+                        RemoveFilterCadenceRows(targetId);
 
                         if (Common.IsNotEmpty(items)) {
                             items.ForEach(item => { FilterCadenceSet.Add(item); });
@@ -501,19 +508,46 @@ namespace NINA.Plugin.TargetScheduler.Database {
         public void ClearExistingFilterCadences(int targetId, bool impactingChange = true) {
             if (GetFilterCadences(targetId).Count == 0) { return; }
 
-            using (var transaction = Database.BeginTransaction()) {
-                try {
-                    var predicate = PredicateBuilder.New<FilterCadenceItem>();
-                    predicate = predicate.And(oeo => oeo.TargetId == targetId);
-                    FilterCadenceSet.RemoveRange(FilterCadenceSet.Where(predicate));
-                    SaveChanges();
-                    transaction.Commit();
-                    if (impactingChange) { TargetEditGuard.Instance.MarkEdited(targetId); }
-                } catch (Exception e) {
-                    TSLogger.Error($"error clearing filter cadence for target ID {targetId}: {e.Message} {e.StackTrace}");
-                    RollbackTransaction(transaction);
+            lock (filterCadenceWriteLock) {
+                using (var transaction = Database.BeginTransaction()) {
+                    try {
+                        RemoveFilterCadenceRows(targetId);
+                        SaveChanges();
+                        transaction.Commit();
+                        if (impactingChange) { TargetEditGuard.Instance.MarkEdited(targetId); }
+                    } catch (Exception e) {
+                        TSLogger.Error($"error clearing filter cadence for target ID {targetId}: {e.Message} {e.StackTrace}");
+                        RollbackTransaction(transaction);
+                    }
                 }
             }
+        }
+
+        /// <summary>
+        /// Stage removal of all filter cadence rows for a target.  Does not open a transaction or save,
+        /// so it can be combined with other changes in the caller's transaction.
+        /// </summary>
+        private void RemoveFilterCadenceRows(int targetId) {
+            FilterCadenceSet.RemoveRange(FilterCadenceSet.Where(fc => fc.TargetId == targetId));
+        }
+
+        /// <summary>
+        /// Stage removal of all override exposure order rows for a target.  Does not open a transaction or save,
+        /// so it can be combined with other changes in the caller's transaction.
+        /// </summary>
+        private void RemoveOverrideExposureOrderRows(int targetId) {
+            OverrideExposureOrderSet.RemoveRange(OverrideExposureOrderSet.Where(oeo => oeo.TargetId == targetId));
+        }
+
+        /// <summary>
+        /// Get the IDs of the enabled exposure plans for a target.  Used to detect structural changes
+        /// (add/remove/enable/disable) to a target's exposure plans.
+        /// </summary>
+        private List<int> GetEnabledExposurePlanIds(int targetId) {
+            return ExposurePlanSet
+                .Where(p => p.TargetId == targetId && p.enabled)
+                .Select(p => p.Id)
+                .ToList();
         }
 
         public List<AcquiredImage> GetAcquiredImages(int targetId, string filterName) {
@@ -843,34 +877,47 @@ namespace NINA.Plugin.TargetScheduler.Database {
         public Target SaveTarget(Target target, bool clearFilterCadenceItems = false) {
             TSLogger.Debug($"saving Target Id={target.Id} Name={target.Name}");
             SmartExposureRotateCache.Remove(target);
+            // Override exposure order rows are cleared in a separate step since the (detached) items on the
+            // target are re-added below and EF can't remove and re-add the same keys in one context.
             ClearExistingOverrideExposureOrders(target.Id);
-            if (clearFilterCadenceItems || target.FilterCadences.Count == 0) { ClearExistingFilterCadences(target.Id); }
+            bool clearFilterCadences = clearFilterCadenceItems || target.FilterCadences.Count == 0;
 
-            using (var transaction = Database.BeginTransaction()) {
-                try {
-                    TargetSet.AddOrUpdate(target);
+            // Clearing the filter cadence happens in the same transaction as the exposure plan updates (under
+            // filterCadenceWriteLock) so a concurrent write from the live planner can't slip in between.
+            lock (filterCadenceWriteLock) {
+                using (var transaction = Database.BeginTransaction()) {
+                    try {
+                        bool hadFilterCadences = false;
+                        if (clearFilterCadences) {
+                            hadFilterCadences = FilterCadenceSet.Any(fc => fc.TargetId == target.Id);
+                            RemoveFilterCadenceRows(target.Id);
+                        }
 
-                    target.ExposurePlans.ForEach(plan => {
-                        plan.ExposureTemplate = null; // clear this (ExposureTemplateId handles the relation)
-                        ExposurePlanSet.AddOrUpdate(plan);
-                        plan.ExposureTemplate = GetExposureTemplate(plan.ExposureTemplateId); // add back for UI
-                    });
+                        TargetSet.AddOrUpdate(target);
 
-                    OverrideExposureOrderSet.AddRange(target.OverrideExposureOrders);
-                    target.OverrideExposureOrders.ForEach(oeo => {
-                        OverrideExposureOrderSet.AddOrUpdate(oeo);
-                    });
+                        target.ExposurePlans.ForEach(plan => {
+                            plan.ExposureTemplate = null; // clear this (ExposureTemplateId handles the relation)
+                            ExposurePlanSet.AddOrUpdate(plan);
+                            plan.ExposureTemplate = GetExposureTemplate(plan.ExposureTemplateId); // add back for UI
+                        });
 
-                    SaveChanges();
-                    transaction.Commit();
-                    return GetTarget(target.Project.Id, target.Id);
-                } catch (Exception e) {
-                    TSLogger.Error($"error persisting target: {e.Message}\n{e.StackTrace}");
-                    if (e.InnerException != null) {
-                        TSLogger.Error($"inner exception: {e.InnerException.Message}\n{e.InnerException.StackTrace}");
+                        OverrideExposureOrderSet.AddRange(target.OverrideExposureOrders);
+                        target.OverrideExposureOrders.ForEach(oeo => {
+                            OverrideExposureOrderSet.AddOrUpdate(oeo);
+                        });
+
+                        SaveChanges();
+                        transaction.Commit();
+                        if (hadFilterCadences) { TargetEditGuard.Instance.MarkEdited(target.Id); }
+                        return GetTarget(target.Project.Id, target.Id);
+                    } catch (Exception e) {
+                        TSLogger.Error($"error persisting target: {e.Message}\n{e.StackTrace}");
+                        if (e.InnerException != null) {
+                            TSLogger.Error($"inner exception: {e.InnerException.Message}\n{e.InnerException.StackTrace}");
+                        }
+                        RollbackTransaction(transaction);
+                        return null;
                     }
-                    RollbackTransaction(transaction);
-                    return null;
                 }
             }
         }
@@ -970,43 +1017,53 @@ namespace NINA.Plugin.TargetScheduler.Database {
             }
         }
 
-        public Target ToggleExposurePlan(Target target, ExposurePlan exposurePlan) {
-            ClearExistingOverrideExposureOrders(target.Id);
-            ClearExistingFilterCadences(target.Id);
+        // Structural changes to a target's exposure plans (toggle/delete) invalidate any override exposure order
+        // and filter cadence, since both reference exposure plans by index.  The clear and the plan change are
+        // done in one transaction under filterCadenceWriteLock so that a concurrent filter cadence write from the
+        // live planner (see ReplaceFilterCadences) either commits before (and is cleared here) or runs after and
+        // detects the changed exposure plans.
 
-            using (var transaction = Database.BeginTransaction()) {
-                try {
-                    TargetSet.AddOrUpdate(target);
-                    exposurePlan = GetExposurePlan(exposurePlan.Id);
-                    exposurePlan.IsEnabled = !exposurePlan.IsEnabled;
-                    ExposurePlanSet.AddOrUpdate(exposurePlan);
-                    SaveChanges();
-                    transaction.Commit();
-                    return GetTargetByProject(target.ProjectId, target.Id);
-                } catch (Exception e) {
-                    TSLogger.Error($"error flipping enabled on exposure plan: {e.Message} {e.StackTrace}");
-                    RollbackTransaction(transaction);
-                    return null;
+        public Target ToggleExposurePlan(Target target, ExposurePlan exposurePlan) {
+            lock (filterCadenceWriteLock) {
+                using (var transaction = Database.BeginTransaction()) {
+                    try {
+                        RemoveOverrideExposureOrderRows(target.Id);
+                        RemoveFilterCadenceRows(target.Id);
+                        TargetSet.AddOrUpdate(target);
+                        exposurePlan = GetExposurePlan(exposurePlan.Id);
+                        exposurePlan.IsEnabled = !exposurePlan.IsEnabled;
+                        ExposurePlanSet.AddOrUpdate(exposurePlan);
+                        SaveChanges();
+                        transaction.Commit();
+                        TargetEditGuard.Instance.MarkEdited(target.Id);
+                        return GetTargetByProject(target.ProjectId, target.Id);
+                    } catch (Exception e) {
+                        TSLogger.Error($"error flipping enabled on exposure plan: {e.Message} {e.StackTrace}");
+                        RollbackTransaction(transaction);
+                        return null;
+                    }
                 }
             }
         }
 
         public Target DeleteExposurePlan(Target target, ExposurePlan exposurePlan) {
-            ClearExistingOverrideExposureOrders(target.Id);
-            ClearExistingFilterCadences(target.Id);
-
-            using (var transaction = Database.BeginTransaction()) {
-                try {
-                    TargetSet.AddOrUpdate(target);
-                    exposurePlan = GetExposurePlan(exposurePlan.Id);
-                    ExposurePlanSet.Remove(exposurePlan);
-                    SaveChanges();
-                    transaction.Commit();
-                    return GetTargetByProject(target.ProjectId, target.Id);
-                } catch (Exception e) {
-                    TSLogger.Error($"error deleting exposure plan: {e.Message} {e.StackTrace}");
-                    RollbackTransaction(transaction);
-                    return null;
+            lock (filterCadenceWriteLock) {
+                using (var transaction = Database.BeginTransaction()) {
+                    try {
+                        RemoveOverrideExposureOrderRows(target.Id);
+                        RemoveFilterCadenceRows(target.Id);
+                        TargetSet.AddOrUpdate(target);
+                        exposurePlan = GetExposurePlan(exposurePlan.Id);
+                        ExposurePlanSet.Remove(exposurePlan);
+                        SaveChanges();
+                        transaction.Commit();
+                        TargetEditGuard.Instance.MarkEdited(target.Id);
+                        return GetTargetByProject(target.ProjectId, target.Id);
+                    } catch (Exception e) {
+                        TSLogger.Error($"error deleting exposure plan: {e.Message} {e.StackTrace}");
+                        RollbackTransaction(transaction);
+                        return null;
+                    }
                 }
             }
         }
@@ -1033,25 +1090,27 @@ namespace NINA.Plugin.TargetScheduler.Database {
         }
 
         public Target DeleteAllExposurePlans(Target target) {
-            ClearExistingOverrideExposureOrders(target.Id);
-            ClearExistingFilterCadences(target.Id);
+            lock (filterCadenceWriteLock) {
+                using (var transaction = Database.BeginTransaction()) {
+                    try {
+                        RemoveOverrideExposureOrderRows(target.Id);
+                        RemoveFilterCadenceRows(target.Id);
+                        TargetSet.AddOrUpdate(target);
 
-            using (var transaction = Database.BeginTransaction()) {
-                try {
-                    TargetSet.AddOrUpdate(target);
+                        List<ExposurePlan> eps = ExposurePlanSet.Where(p => p.TargetId == target.Id).ToList();
+                        foreach (ExposurePlan ep in eps) {
+                            ExposurePlanSet.Remove(ep);
+                        }
 
-                    List<ExposurePlan> eps = ExposurePlanSet.Where(p => p.TargetId == target.Id).ToList();
-                    foreach (ExposurePlan ep in eps) {
-                        ExposurePlanSet.Remove(ep);
+                        SaveChanges();
+                        transaction.Commit();
+                        TargetEditGuard.Instance.MarkEdited(target.Id);
+                        return GetTargetByProject(target.ProjectId, target.Id);
+                    } catch (Exception e) {
+                        TSLogger.Error($"error deleting all exposure plans: {e.Message} {e.StackTrace}");
+                        RollbackTransaction(transaction);
+                        return null;
                     }
-
-                    SaveChanges();
-                    transaction.Commit();
-                    return GetTargetByProject(target.ProjectId, target.Id);
-                } catch (Exception e) {
-                    TSLogger.Error($"error deleting all exposure plans: {e.Message} {e.StackTrace}");
-                    RollbackTransaction(transaction);
-                    return null;
                 }
             }
         }

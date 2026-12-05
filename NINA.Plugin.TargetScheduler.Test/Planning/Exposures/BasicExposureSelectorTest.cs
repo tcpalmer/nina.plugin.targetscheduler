@@ -8,6 +8,7 @@ using NINA.Plugin.TargetScheduler.Test.Astrometry;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace NINA.Plugin.TargetScheduler.Test.Planning.Exposures {
 
@@ -208,7 +209,7 @@ namespace NINA.Plugin.TargetScheduler.Test.Planning.Exposures {
 
             // ...but a preview must never touch the database.
             mock.Verify(m => m.GetSchedulerDatabaseContext(), Times.Never());
-            context.Verify(c => c.ReplaceFilterCadences(It.IsAny<int>(), It.IsAny<List<FilterCadenceItem>>(), It.IsAny<bool>()), Times.Never());
+            context.Verify(c => c.ReplaceFilterCadences(It.IsAny<int>(), It.IsAny<List<FilterCadenceItem>>(), It.IsAny<bool>(), It.IsAny<IList<int>>()), Times.Never());
         }
 
         [Test]
@@ -237,7 +238,40 @@ namespace NINA.Plugin.TargetScheduler.Test.Planning.Exposures {
             sut.ExposureTaken(e);
 
             // A real (non-preview) run persists the advanced cadence after each exposure.
-            context.Verify(c => c.ReplaceFilterCadences(It.IsAny<int>(), It.IsAny<List<FilterCadenceItem>>(), It.IsAny<bool>()), Times.Exactly(2));
+            context.Verify(c => c.ReplaceFilterCadences(It.IsAny<int>(), It.IsAny<List<FilterCadenceItem>>(), It.IsAny<bool>(), It.IsAny<IList<int>>()), Times.Exactly(2));
+        }
+
+        [Test]
+        public void testPersistPassesCreationTimeExposurePlanIds() {
+            DitherManagerCache.Clear();
+
+            Mock<IProject> pp = PlanMocks.GetMockPlanProject("P1", ProjectState.Active);
+            pp.SetupAllProperties();
+            pp.SetupProperty(p => p.FilterSwitchFrequency, 1);
+            pp.SetupProperty(p => p.DitherEvery, 0);
+            pp.SetupProperty(p => p.SmartExposureOrder, false);
+            Mock<ITarget> pt = PlanMocks.GetMockPlanTarget("T1", TestData.M31);
+            pt.SetupProperty(t => t.Project, pp.Object);
+            pt.SetupProperty(t => t.IsPreview, false);
+            SetEPs(pt);
+            for (int i = 0; i < pt.Object.AllExposurePlans.Count; i++) {
+                pt.Object.AllExposurePlans[i].DatabaseId = 100 + i;
+            }
+
+            Mock<ISchedulerDatabaseContext> context = new Mock<ISchedulerDatabaseContext>();
+            Mock<BasicExposureSelector> mock = new Mock<BasicExposureSelector>(pp.Object, pt.Object, new Target()) { CallBase = true };
+            mock.Setup(m => m.GetSchedulerDatabaseContext()).Returns(context.Object);
+            BasicExposureSelector sut = mock.Object;
+
+            // Simulate PreviousTargetExpert reloading exposure plans after an edit: the fingerprint must not follow
+            pt.Object.AllExposurePlans.RemoveAt(1);
+
+            IExposure e = sut.Select(DateTime.Now, pp.Object, pt.Object);
+            sut.ExposureTaken(e);
+
+            List<int> expected = new List<int> { 100, 101, 102, 103 };
+            context.Verify(c => c.ReplaceFilterCadences(It.IsAny<int>(), It.IsAny<List<FilterCadenceItem>>(), false,
+                It.Is<IList<int>>(ids => ids.SequenceEqual(expected))), Times.Once());
         }
 
         private void SetEPs(Mock<ITarget> pt) {
