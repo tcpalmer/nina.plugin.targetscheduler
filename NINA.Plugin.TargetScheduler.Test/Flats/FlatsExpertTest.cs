@@ -410,6 +410,26 @@ namespace NINA.Plugin.TargetScheduler.Test.Flats {
         }
 
         [Test]
+        public void TestIsImmediateFlatsEnabled() {
+            FlatsExpert sut = new FlatsExpert();
+            sut.IsImmediateFlatsEnabled(null).Should().BeFalse();
+
+            Project project = new Project() {
+                RuleWeights = new List<RuleWeight>(),
+                Targets = new List<Target>()
+            };
+
+            project.FlatsHandling = Project.FLATS_HANDLING_IMMEDIATE;
+            sut.IsImmediateFlatsEnabled(project).Should().BeTrue();
+
+            // Issue #22: every other setting must not take immediate flats
+            foreach (int flatsHandling in new[] { Project.FLATS_HANDLING_OFF, Project.FLATS_HANDLING_TARGET_COMPLETION, 1, 7 }) {
+                project.FlatsHandling = flatsHandling;
+                sut.IsImmediateFlatsEnabled(project).Should().BeFalse($"FlatsHandling={flatsHandling}");
+            }
+        }
+
+        [Test]
         public void TestGetCurrentSessionId() {
             DateTime baseDate = new DateTime(2023, 12, 5).AddHours(18);
             int flatsHandling = 1;

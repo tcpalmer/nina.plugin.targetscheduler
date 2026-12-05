@@ -150,6 +150,20 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
                 return null;
             }
 
+            // Only take immediate flats for projects with Flats Handling set to 'Use With Immediate'.  Uses the
+            // database target (not the plan target) so a change made while the sequence is running is honored.
+            FlatsExpert flatsExpert = new FlatsExpert();
+            Target databaseTarget = flatsExpert.GetTarget(target.Project.DatabaseId, target.DatabaseId);
+            if (databaseTarget == null) {
+                TSLogger.Warning($"TS Immediate Flats: failed to load target {target.Name} from database, aborting flats");
+                return null;
+            }
+
+            if (!flatsExpert.IsImmediateFlatsEnabled(databaseTarget.Project)) {
+                TSLogger.Info($"TS Immediate Flats: project '{databaseTarget.Project?.Name}' Flats Handling is not 'Use With Immediate', skipping flats for target {target.Name}");
+                return null;
+            }
+
             List<FlatSpec> flatSpecs = new List<FlatSpec>();
 
             // For each take exposure instruction, add the associated flat spec to the list if not already present
@@ -168,12 +182,10 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
                 }
             });
 
-            FlatsExpert flatsExpert = new FlatsExpert();
             List<LightSession> neededFlats = new List<LightSession>();
 
             DateTime lightSessionDate = flatsExpert.GetLightSessionDate(DateTime.Now);
-            Target databaseTarget = flatsExpert.GetTarget(target.Project.DatabaseId, target.DatabaseId);
-            int sessionId = flatsExpert.GetCurrentSessionId(databaseTarget?.Project, DateTime.Now);
+            int sessionId = flatsExpert.GetCurrentSessionId(databaseTarget.Project, DateTime.Now);
 
             foreach (FlatSpec flatSpec in flatSpecs) {
                 neededFlats.Add(new LightSession(target.DatabaseId, lightSessionDate, sessionId, flatSpec));

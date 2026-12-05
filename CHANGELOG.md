@@ -3,6 +3,7 @@
 ## 5.11.1.0 - 2026-12-XX (NINA 3.3)
 * Fixed issue with stale filter cadence rows being written (merged from 3.2 release)
 * Addressed potential deadlock in scheduler progress display (issue 21)
+* Fixed issue with immediate flats ignoring flats handling setting (issue 22) (merged from 3.2 release)
 
 ## 5.11.0.0 - 2026-11-5 (NINA 3.3)
 * Migrated the Target Planning plugin capability to TS
