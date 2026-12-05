@@ -1,7 +1,8 @@
 # Target Scheduler
 
 ## 5.9.7.0 - 2026-11-XX
-Fixed issue with stale filter cadence rows being written
+* Fixed issue with stale filter cadence rows being written
+* Fixed issue with immediate flats ignoring flats handling setting (issue 22)
 
 ## 5.9.6.1 - 2026-10-25
 * Fixed an issue with profile loading deadlocks

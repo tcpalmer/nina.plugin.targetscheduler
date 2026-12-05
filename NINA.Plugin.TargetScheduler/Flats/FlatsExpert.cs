@@ -375,6 +375,16 @@ namespace NINA.Plugin.TargetScheduler.Flats {
         }
 
         /// <summary>
+        /// True if the project's flats handling allows flats from the Target Scheduler Immediate Flats
+        /// instruction (only 'Use With Immediate').
+        /// </summary>
+        /// <param name="project"></param>
+        /// <returns></returns>
+        public bool IsImmediateFlatsEnabled(Project project) {
+            return project?.FlatsHandling == Project.FLATS_HANDLING_IMMEDIATE;
+        }
+
+        /// <summary>
         /// Calculate the session identifier for the provided date/time, based on the project's flats
         /// handling configuration and creation date.
         /// </summary>
