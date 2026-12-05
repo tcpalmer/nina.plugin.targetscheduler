@@ -1,11 +1,13 @@
 ﻿using NINA.Core.Utility;
 using NINA.Plugin.TargetScheduler.Util;
 using System;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace NINA.Plugin.TargetScheduler.Sequencer {
 
@@ -17,41 +19,48 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
         public const string PausedLabel = "Paused";
         public const string DitherLabel = "Dither";
 
-        public SchedulerProgressVM() {
+        // All state changes (the collection, CurrentRow, CurrentGroup) happen on the dispatcher (UI) thread so the
+        // collection view stays dispatcher-affine (issue #7).  Callers on sequencer threads must never *wait* for
+        // the dispatcher though: NINA may be holding a sequence container lock that the UI thread also needs (e.g.
+        // ResetAll -> ResetProgress -> Reset while the 3.3 mini sequencer calls GetItemsSnapshot), which deadlocks
+        // (issue #21).  So every change is queued with BeginInvoke.  The dispatcher runs queued operations of the
+        // same priority in FIFO order, so updates are applied in call order.
+        private readonly Dispatcher dispatcher;
+
+        public SchedulerProgressVM() : this(Application.Current?.Dispatcher) {
+        }
+
+        public SchedulerProgressVM(Dispatcher dispatcher) {
+            this.dispatcher = dispatcher;
+
+            // Create the collection and its default view on the UI thread.  Queued first, so it precedes any update.
+            Post(() => {
+                progressItemList = new ProgressCollection();
+                itemsView = CollectionViewSource.GetDefaultView(progressItemList);
+                itemsView.GroupDescriptions.Add(new PropertyGroupDescription("Group"));
+                RaisePropertyChanged(nameof(ItemsView));
+            });
         }
 
         private ProgressCollection progressItemList;
 
+        /// <summary>
+        /// The progress rows.  Only read this on the UI thread (or after the dispatcher has drained):
+        /// updates are applied asynchronously on the dispatcher.
+        /// </summary>
         public ProgressCollection ProgressItemList {
-            get {
-                if (progressItemList == null) {
-                    // Create the collection and its default view on the UI thread so the view's
-                    // thread-affinity is always bound to the dispatcher thread, regardless of which
-                    // thread first touches this property (see issue #7).
-                    RunOnUiThread(() => {
-                        progressItemList = new ProgressCollection();
-                        ItemsView = CollectionViewSource.GetDefaultView(progressItemList);
-                        ItemsView.GroupDescriptions.Add(new PropertyGroupDescription("Group"));
-                    });
-                }
-
-                return progressItemList;
-            }
-            set {
-                progressItemList = value;
-            }
+            get => progressItemList;
         }
 
         /// <summary>
-        /// Run the action on the application dispatcher (UI) thread. Falls back to running inline
-        /// when there is no application/dispatcher (e.g. headless test runs).
+        /// Run the action on the dispatcher (UI) thread without waiting for it.  Runs inline when already on
+        /// the dispatcher thread or when there is no dispatcher (e.g. headless test runs).
         /// </summary>
-        private static void RunOnUiThread(Action action) {
-            var dispatcher = Application.Current?.Dispatcher;
-            if (dispatcher != null) {
-                dispatcher.Invoke(action);
-            } else {
+        private void Post(Action action) {
+            if (dispatcher == null || dispatcher.CheckAccess()) {
                 action();
+            } else {
+                dispatcher.BeginInvoke(DispatcherPriority.Normal, action);
             }
         }
 
@@ -59,11 +68,9 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
 
         public ICollectionView ItemsView {
             get => itemsView;
-            set {
-                itemsView = value;
-            }
         }
 
+        // Only touched on the dispatcher thread (inside Post)
         public SchedulerProgressRow CurrentRow = null;
         public string CurrentGroup = null;
 
@@ -74,21 +81,29 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
         }
 
         public void WaitStart(DateTime? waitUntil) {
-            EndCurrent();
-            CurrentGroup = $"Waiting : {DateTime.Now.ToString(Utils.DateFMT)} -> {waitUntil?.ToString(Utils.DateFMT)}";
+            string group = $"Waiting : {DateTime.Now.ToString(Utils.DateFMT)} -> {waitUntil?.ToString(Utils.DateFMT)}";
+            Post(() => {
+                EndCurrent();
+                CurrentGroup = group;
+            });
         }
 
         public void TargetStart(string projectName, string targetName) {
-            EndCurrent();
-            CurrentGroup = $"{projectName} / {targetName} : {DateTime.Now.ToString(Utils.DateFMT)}";
+            string group = $"{projectName} / {targetName} : {DateTime.Now.ToString(Utils.DateFMT)}";
+            Post(() => {
+                EndCurrent();
+                CurrentGroup = group;
+            });
         }
 
         public void Add(string name, string filter = "") {
-            if (SameSwitchFilter(name, filter)) { return; }
-            RunOnUiThread(() => {
+            Post(() => {
+                // Checked here (in queue order, on the UI thread) rather than on the caller's thread
+                if (SameSwitchFilter(name, filter)) { return; }
+
                 EndCurrent();
                 CurrentRow = new SchedulerProgressRow(CurrentGroup, name, filter);
-                ProgressItemList.Add(CurrentRow);
+                progressItemList.Add(CurrentRow);
 
                 RaisePropertyChanged(nameof(ItemsView));
             });
@@ -97,7 +112,7 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
         private bool SameSwitchFilter(string name, string filter) {
             if (name != SwitchFilterLabel) { return false; }
 
-            foreach (var item in ProgressItemList.Reverse()) {
+            foreach (var item in progressItemList.Reverse()) {
                 if (!item.Group.Equals(CurrentGroup)) return false;
                 if (item.ItemName == SwitchFilterLabel) {
                     return item.FilterName == filter;
@@ -108,25 +123,26 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
         }
 
         public void End() {
-            RunOnUiThread(() => {
+            Post(() => {
                 EndCurrent();
                 CurrentRow = null;
                 CurrentGroup = null;
+                RaisePropertyChanged(nameof(ItemsView));
             });
-
-            RaisePropertyChanged(nameof(ItemsView));
         }
 
         public void Reset() {
-            RunOnUiThread(() => {
-                ProgressItemList.Clear();
+            Post(() => {
+                progressItemList.Clear();
+                RaisePropertyChanged(nameof(ItemsView));
             });
-
-            RaisePropertyChanged(nameof(ItemsView));
         }
     }
 
-    public class ProgressCollection : AsyncObservableCollection<SchedulerProgressRow> { }
+    // A plain ObservableCollection: SchedulerProgressVM only mutates it on the dispatcher thread (see Post).
+    // AsyncObservableCollection is deliberately not used since it marshals with a synchronous Send, which would
+    // reintroduce a blocking wait on the UI thread (issue #21).
+    public class ProgressCollection : ObservableCollection<SchedulerProgressRow> { }
 
     public class SchedulerProgressRow : BaseINPC {
 
