@@ -308,7 +308,10 @@ namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
             TargetProxy.Proxy.ExposurePlans = ExposurePlans;
 
             // If exposure plans have been added or removed, we have to clear override exposure order and filter cadence
-            if (TargetProxy.Proxy.ExposurePlans.Count != TargetProxy.Original.ExposurePlans.Count) {
+            // (both reference exposure plans by index).  Compare by ID, not just count (new plans have Id 0).
+            List<int> proxyIds = TargetProxy.Proxy.ExposurePlans.Select(ep => ep.Id).ToList();
+            List<int> originalIds = TargetProxy.Original.ExposurePlans.Select(ep => ep.Id).ToList();
+            if (!proxyIds.SequenceEqual(originalIds)) {
                 TargetProxy.Proxy.OverrideExposureOrders = new List<OverrideExposureOrderItem>();
                 TargetProxy.Proxy.FilterCadences = new List<FilterCadenceItem>();
             }
@@ -465,7 +468,8 @@ namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
 
             TargetProxy.Proxy.ExposurePlans = ExposurePlans;
 
-            managerVM.SaveTarget(TargetProxy.Proxy);
+            // Exposure plans were added so any persisted filter cadence no longer covers them all: clear it
+            managerVM.SaveTarget(TargetProxy.Proxy, true);
             TargetProxy.OnSave();
             InitializeExposurePlans(TargetProxy.Proxy);
             RaisePropertyChanged(nameof(ExposurePlans));

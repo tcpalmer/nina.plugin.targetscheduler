@@ -3,6 +3,7 @@ using NINA.Plugin.TargetScheduler.Database;
 using NINA.Plugin.TargetScheduler.Database.Schema;
 using NINA.Plugin.TargetScheduler.Planning.Interfaces;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace NINA.Plugin.TargetScheduler.Planning.Exposures {
 
@@ -11,8 +12,16 @@ namespace NINA.Plugin.TargetScheduler.Planning.Exposures {
         protected FilterCadence FilterCadence;
         protected DitherManager DitherManager;
 
+        /// <summary>
+        /// Database IDs of the target's exposure plans at the time this selector (and its filter cadence) was
+        /// created.  Persisting the cadence is refused if the target's plans have since changed, since the
+        /// cadence reference indexes would then be stale.
+        /// </summary>
+        public IList<int> ExposurePlanIdsAtCreation { get; private set; }
+
         public BaseExposureSelector(ITarget target) {
             Target = target;
+            ExposurePlanIdsAtCreation = target?.AllExposurePlans?.Select(ep => ep.DatabaseId).ToList();
         }
 
         /// <summary>
@@ -67,7 +76,7 @@ namespace NINA.Plugin.TargetScheduler.Planning.Exposures {
             });
 
             using (var context = GetSchedulerDatabaseContext()) {
-                context.ReplaceFilterCadences(Target.DatabaseId, items, false);
+                context.ReplaceFilterCadences(Target.DatabaseId, items, false, ExposurePlanIdsAtCreation);
             }
         }
 

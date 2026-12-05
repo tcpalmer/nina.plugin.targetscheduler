@@ -193,8 +193,9 @@ namespace NINA.Plugin.TargetScheduler.Planning {
         public static TargetEditGuard Instance { get => lazy.Value; }
         private static object lockObj = new object();
 
-        private int targetId;
-        private bool edited;
+        // Track every edited target: a single slot would let an edit to some other target overwrite the
+        // flag for the active target, letting it continue with a stale exposure selector.
+        private readonly HashSet<int> editedTargetIds = new HashSet<int>();
 
         private TargetEditGuard() {
             Clear();
@@ -202,16 +203,14 @@ namespace NINA.Plugin.TargetScheduler.Planning {
 
         public void Clear() {
             lock (lockObj) {
-                targetId = -1;
-                edited = false;
+                editedTargetIds.Clear();
                 TSLogger.Trace("TargetEditGuard cleared");
             }
         }
 
         public void MarkEdited(int targetId) {
             lock (lockObj) {
-                this.targetId = targetId;
-                edited = true;
+                editedTargetIds.Add(targetId);
                 TSLogger.Trace($"TargetEditGuard mark edited: {targetId}");
             }
         }
@@ -219,12 +218,8 @@ namespace NINA.Plugin.TargetScheduler.Planning {
         public bool IsEdited(int targetId) {
             lock (lockObj) {
                 TSLogger.Trace($"TargetEditGuard edit check: {targetId}");
-                if (!edited) { return false; }
-                if (targetId == this.targetId) { return true; }
+                return editedTargetIds.Contains(targetId);
             }
-
-            TSLogger.Warning($"mismatched targetId in TargetEditGuard: expected {targetId}, was {this.targetId} !?");
-            return false;
         }
     }
 }

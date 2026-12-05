@@ -3,6 +3,7 @@ using NINA.Plugin.TargetScheduler.Database.Schema;
 using NINA.Plugin.TargetScheduler.Planning.Exposures;
 using NINA.Plugin.TargetScheduler.Planning.Interfaces;
 using NINA.Plugin.TargetScheduler.Planning.Scoring.Rules;
+using NINA.Plugin.TargetScheduler.Shared.Utility;
 using NINA.Plugin.TargetScheduler.Util;
 using System;
 using System.Collections.Generic;
@@ -88,6 +89,12 @@ namespace NINA.Plugin.TargetScheduler.Planning.Entities {
             foreach (OverrideExposureOrderItem oeo in target.OverrideExposureOrders) {
                 if (oeo.Action == OverrideExposureOrderAction.Dither) { continue; }
                 if (oeo.Action == OverrideExposureOrderAction.Exposure) {
+                    if (oeo.ReferenceIdx < 0 || oeo.ReferenceIdx >= target.ExposurePlans.Count) {
+                        // Stale override order (see FilterCadenceFactory): fall back to all exposure plans
+                        TSLogger.Warning($"override exposure order for target {target.Id} references missing exposure plan index {oeo.ReferenceIdx}, ignoring override order");
+                        return target.ExposurePlans;
+                    }
+
                     ExposurePlan exposurePlan = target.ExposurePlans[oeo.ReferenceIdx];
                     if (exposurePlan != null && !list.Contains(exposurePlan)) {
                         list.Add(exposurePlan);

@@ -1,5 +1,8 @@
 # Target Scheduler
 
+## 5.11.1.0 - 2026-12-XX (NINA 3.3)
+* Fixed issue with stale filter cadence rows being written (merged from 3.2 release)
+
 ## 5.11.0.0 - 2026-11-5 (NINA 3.3)
 * Migrated the Target Planning plugin capability to TS
 * Fixed issue sequencing issue with setting symbol values
