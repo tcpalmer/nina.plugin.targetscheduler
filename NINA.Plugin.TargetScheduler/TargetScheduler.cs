@@ -306,6 +306,9 @@ namespace NINA.Plugin.TargetScheduler {
         private void ProfileService_ProfileChanged(object? sender, EventArgs e) {
             TSLogger.SetLogLevel(ProfileLogLevel(profileService));
 
+            DatabaseManagerVM?.Dispose();
+            PlanPreviewerViewVM?.Dispose();
+
             DatabaseManagerVM = new DatabaseManagerVM(profileService, applicationMediator, framingAssistantVM, deepSkyObjectSearchVM, planetariumFactory);
             DatabaseManagerVM.NavigateToReportingAction = NavigateToReporting;
             DatabaseManagerVM.NavigateToTargetPlanningAction = NavigateToTargetPlanning;
