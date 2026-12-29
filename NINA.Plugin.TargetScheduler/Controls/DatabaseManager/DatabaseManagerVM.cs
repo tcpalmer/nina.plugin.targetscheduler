@@ -29,13 +29,14 @@ using RelayCommandParam = CommunityToolkit.Mvvm.Input.RelayCommand<object>;
 
 namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
 
-    public class DatabaseManagerVM : BaseVM {
+    public class DatabaseManagerVM : BaseVM, IDisposable {
         private IPluginOptionsAccessor pluginOptions;
         private IApplicationMediator applicationMediator;
         private IFramingAssistantVM framingAssistantVM;
         private IDeepSkyObjectSearchVM deepSkyObjectSearchVM;
         private IPlanetariumFactory planetariumFactory;
         private SchedulerDatabaseInteraction database;
+        private IProfile activeProfile;
 
         private TreeDataItem selectedTreeDataItem;
         private TreeDataItem activeTreeDataItem;
@@ -61,6 +62,13 @@ namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
             SetTreeColorizeMode(SelectedColorizeMode);
 
             profileService.ProfileChanged += ProfileService_ProfileChanged;
+        }
+
+        public void Dispose() {
+            profileService.ProfileChanged -= ProfileService_ProfileChanged;
+            activeProfile.PropertyChanged -= ActiveProfile_PropertyChanged;
+            activeProfile.ColorSchemaSettings.PropertyChanged -= ColorSchemaSettings_PropertyChanged;
+            TargetViewVM?.Dispose();
         }
 
         private void ProfileService_ProfileChanged(object sender, EventArgs e) {
@@ -189,6 +197,7 @@ namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
         public TargetViewVM TargetViewVM {
             get => targetViewVM;
             set {
+                targetViewVM?.Dispose();
                 targetViewVM = value;
                 RaisePropertyChanged(nameof(TargetViewVM));
             }
@@ -1118,8 +1127,9 @@ namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
         }
 
         private void InitializeProjectsColorize() {
-            profileService.ActiveProfile.PropertyChanged += ActiveProfile_PropertyChanged;
-            profileService.ActiveProfile.ColorSchemaSettings.PropertyChanged += ColorSchemaSettings_PropertyChanged;
+            activeProfile = profileService.ActiveProfile;
+            activeProfile.PropertyChanged += ActiveProfile_PropertyChanged;
+            activeProfile.ColorSchemaSettings.PropertyChanged += ColorSchemaSettings_PropertyChanged;
 
             ColorSchemaPrimaryColorBrush = (SolidColorBrush)new BrushConverter().ConvertFromString(profileService.ActiveProfile.ColorSchemaSettings.ColorSchema.PrimaryColor.ToString());
             ColorSchemaPrimaryColorBrush.Freeze();

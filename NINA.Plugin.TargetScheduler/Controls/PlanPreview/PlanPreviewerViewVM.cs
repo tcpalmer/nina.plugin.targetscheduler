@@ -33,7 +33,7 @@ using RelayCommand = CommunityToolkit.Mvvm.Input.RelayCommand;
 
 namespace NINA.Plugin.TargetScheduler.Controls.PlanPreview {
 
-    public class PlanPreviewerViewVM : BaseVM {
+    public class PlanPreviewerViewVM : BaseVM, IDisposable {
         private SchedulerDatabaseInteraction database;
 
         public PlanPreviewerViewVM(IProfileService profileService) : base(profileService) {
@@ -49,6 +49,11 @@ namespace NINA.Plugin.TargetScheduler.Controls.PlanPreview {
             PlanPreviewCommand = new RelayCommand(RunPlanPreview);
             PlanPreviewResultsCommand = new RelayCommand(RunPlanPreviewResults);
             OpenHtmlReportCommand = new RelayCommand(OpenHtmlReport);
+        }
+
+        public void Dispose() {
+            profileService.ProfileChanged -= ProfileService_ProfileChanged;
+            profileService.Profiles.CollectionChanged -= ProfileService_ProfileChanged;
         }
 
         private void ProfileService_ProfileChanged(object sender, EventArgs e) {

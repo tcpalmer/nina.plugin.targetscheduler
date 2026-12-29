@@ -27,7 +27,7 @@ using RelayCommandParam = CommunityToolkit.Mvvm.Input.RelayCommand<object>;
 
 namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
 
-    public class TargetViewVM : BaseVM {
+    public class TargetViewVM : BaseVM, IDisposable {
         private IApplicationMediator applicationMediator;
         private IFramingAssistantVM framingAssistantVM;
 
@@ -179,6 +179,11 @@ namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
                 exposurePlanVMList = value;
                 RaisePropertyChanged(nameof(ExposurePlanVMList));
             }
+        }
+
+        public void Dispose() {
+            profileService.ProfileChanged -= ProfileService_ProfileChanged;
+            TargetImportVM.Dispose();
         }
 
         private void ProfileService_ProfileChanged(object sender, System.EventArgs e) {

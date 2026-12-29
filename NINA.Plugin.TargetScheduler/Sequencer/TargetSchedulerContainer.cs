@@ -166,9 +166,6 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
             targetCompletePublisher = new TargetCompletePublisher(messageBroker);
             containerStoppedPublisher = new ContainerStoppedPublisher(messageBroker);
 
-            TargetScheduler.EventMediator.ContainerStarting += EventMediator_ContainerStarting;
-            TargetScheduler.EventMediator.ContainerStopping += EventMediator_ContainerStopping;
-
             WeakEventManager<IProfileService, EventArgs>.AddHandler(profileService, nameof(profileService.LocationChanged), ProfileService_LocationChanged);
             WeakEventManager<IProfileService, EventArgs>.AddHandler(profileService, nameof(profileService.HorizonChanged), ProfileService_HorizonChanged);
             WeakEventManager<INighttimeCalculator, EventArgs>.AddHandler(nighttimeCalculator, nameof(nighttimeCalculator.OnReferenceDayChanged), NighttimeCalculator_OnReferenceDayChanged);
@@ -269,6 +266,7 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
             PauseEnabled = true;
             profilePreferences = GetProfilePreferences();
             TargetScheduler.EventMediator.InvokeContainerStarting(this);
+            StartSyncFocuserConsumer();
 
             DateTime atTime = GetPlannerTime(DateTime.Now, DateTime.Now.Date.AddHours(13));
 
@@ -313,6 +311,7 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
                     ClearTarget();
 
                     TargetScheduler.EventMediator.InvokeContainerStopping(null);
+                    StopSyncFocuserConsumer();
                     TargetScheduler.EventMediator.InvokeSymbolReset();
 
                     TSLogger.Info("planner returned empty plan, done");
@@ -397,6 +396,7 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
                         UnpauseEnabled = false;
 
                         TargetScheduler.EventMediator.InvokeContainerStopping(null);
+                        StopSyncFocuserConsumer();
                         TargetScheduler.EventMediator.InvokeSymbolReset();
 
                         if (Utils.IsCancelException(ex)) {
@@ -420,6 +420,7 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
             UnpauseEnabled = false;
 
             TargetScheduler.EventMediator.InvokeContainerStopping(null);
+            StopSyncFocuserConsumer();
             TargetScheduler.EventMediator.InvokeSymbolReset();
         }
 
@@ -451,14 +452,14 @@ namespace NINA.Plugin.TargetScheduler.Sequencer {
 
         private SyncFocuserConsumer syncFocuserConsumer;
 
-        private void EventMediator_ContainerStarting(object sender, EventArgs e) {
+        private void StartSyncFocuserConsumer() {
             if (syncAutoFocusEnabled()) {
                 syncFocuserConsumer = new SyncFocuserConsumer(focuserMediator, filterWheelMediator, progress, cancellationToken);
                 syncFocuserConsumer.ContainerStarting(progress, cancellationToken);
             }
         }
 
-        private void EventMediator_ContainerStopping(object sender, EventArgs e) {
+        private void StopSyncFocuserConsumer() {
             if (syncAutoFocusEnabled()) {
                 syncFocuserConsumer.ContainerStopping();
                 syncFocuserConsumer?.Dispose();

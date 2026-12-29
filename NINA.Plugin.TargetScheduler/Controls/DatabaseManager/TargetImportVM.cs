@@ -18,7 +18,7 @@ using RelayCommand = CommunityToolkit.Mvvm.Input.RelayCommand;
 
 namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
 
-    public class TargetImportVM : BaseINPC {
+    public class TargetImportVM : BaseINPC, IDisposable {
         private IFramingAssistantVM framingAssistantVM;
         private IPlanetariumFactory planetariumFactory;
 
@@ -33,6 +33,10 @@ namespace NINA.Plugin.TargetScheduler.Controls.DatabaseManager {
             PlanetariumImportCommand = new RelayCommand(PlanetariumImport);
 
             SequenceTargetImportCommand = new RelayCommand(SequenceTargetImport);
+        }
+
+        public void Dispose() {
+            DeepSkyObjectSearchVM.PropertyChanged -= DeepSkyObjectSearchVM_PropertyChanged;
         }
 
         private IDeepSkyObjectSearchVM deepSkyObjectSearchVM;
